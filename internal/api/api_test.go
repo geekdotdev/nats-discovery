@@ -142,6 +142,22 @@ func TestNoBoxesIsAnEmptyList(t *testing.T) {
 	}
 }
 
+func TestNamesThatDoNotResolveYet(t *testing.T) {
+	w, a := get(t, server(func(c *Config) {
+		c.AllowBearer = true
+		c.BrokerReady = func(name string) bool { return name == "203-0-113-1.nats.example.com" }
+		c.BoxReady = func(string) bool { return false }
+	}), "/", "Authorization", "Bearer plain")
+	for _, b := range a.Brokers {
+		if (b.URL != "") != (b.IP.String() == "203.0.113.1") {
+			t.Fatalf("got %s", w.Body)
+		}
+	}
+	if len(a.Brokers) != 5 || len(*a.Boxes) != 1 || strings.Contains(w.Body.String(), "https://") {
+		t.Fatalf("got %s", w.Body)
+	}
+}
+
 func TestCORSAndMethods(t *testing.T) {
 	h := server(nil)
 	for _, tc := range []struct {

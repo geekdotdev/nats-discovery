@@ -19,6 +19,8 @@ type config struct {
 	allowedOrigins  []string
 	brokerDomain    string
 	boxDomain       string
+	brokerZone      string // empty: don't manage the records
+	boxZone         string
 	region          string
 	natsURL         string
 	natsCA          string
@@ -47,8 +49,10 @@ func loadConfig(getenv func(string) string) (config, error) {
 	c := config{
 		listen:          get("LISTEN", ":8080"),
 		allowedOrigins:  split(getenv("ALLOWED_ORIGINS")),
-		brokerDomain:    get("BROKER_DOMAIN", ""),
-		boxDomain:       get("BOX_DOMAIN", ""),
+		brokerDomain:    domain(get("BROKER_DOMAIN", "")),
+		boxDomain:       domain(get("BOX_DOMAIN", "")),
+		brokerZone:      strings.TrimSpace(getenv("ROUTE53_BROKER_ZONE_ID")),
+		boxZone:         strings.TrimSpace(getenv("ROUTE53_BOX_ZONE_ID")),
 		region:          strings.TrimSpace(getenv("REGION")),
 		natsURL:         get("NATS_URL", ""),
 		natsCA:          getenv("NATS_CA"),
@@ -71,6 +75,10 @@ func loadConfig(getenv func(string) string) (config, error) {
 	if c.allowBearer, err = strconv.ParseBool(get("ALLOW_BEARER_TOKENS", "false")); err != nil {
 		errs = append(errs, errors.New("ALLOW_BEARER_TOKENS must be true or false"))
 	}
+	if _, parent, _ := strings.Cut(c.brokerDomain, "."); parent != "" && parent == c.boxDomain {
+		// A box's name at that site would look like a broker's.
+		errs = append(errs, errors.New("BROKER_DOMAIN must not be directly under BOX_DOMAIN"))
+	}
 	for _, t := range split(get("TENANTS", "")) {
 		if !boxes.ValidName(t) {
 			errs = append(errs, fmt.Errorf("TENANTS: %q must be lowercase letters, digits and hyphens", t))
@@ -79,6 +87,8 @@ func loadConfig(getenv func(string) string) (config, error) {
 	}
 	return c, errors.Join(errs...)
 }
+
+func domain(s string) string { return strings.ToLower(strings.Trim(s, ".")) }
 
 func split(s string) []string {
 	var out []string

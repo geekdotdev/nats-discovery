@@ -18,6 +18,7 @@ import (
 
 	"github.com/geekdotdev/nats-discovery/internal/boxes"
 	"github.com/geekdotdev/nats-discovery/internal/brokers"
+	"github.com/geekdotdev/nats-discovery/internal/dns"
 )
 
 // Config is everything the handler needs.
@@ -36,6 +37,10 @@ type Config struct {
 	// works for anybody until it expires.
 	AllowBearer bool
 
+	// BrokerReady and BoxReady report whether a name can be resolved yet. If
+	// not, the entry is given without its URL. Nil means that all can.
+	BrokerReady, BoxReady func(name string) bool
+
 	Brokers func() []brokers.Broker
 	Boxes   func(tenant string) []boxes.Box
 	Tokens  interface {
@@ -48,13 +53,13 @@ type Config struct {
 type broker struct {
 	Region string     `json:"region"`
 	IP     netip.Addr `json:"ip"`
-	URL    string     `json:"url"`
+	URL    string     `json:"url,omitempty"` // absent until its name resolves
 }
 
 type box struct {
 	Site   string `json:"site"`
 	Online bool   `json:"online"`
-	URL    string `json:"url"`
+	URL    string `json:"url,omitempty"` // absent until its name resolves
 }
 
 type answer struct {
@@ -157,7 +162,7 @@ func (h *handler) brokers(prefer string) []broker {
 	})
 	out := make([]broker, 0, len(list))
 	for _, b := range list {
-		out = append(out, broker{b.Region, b.IP, "wss://" + dashed(b.IP) + "." + h.BrokerDomain})
+		out = append(out, broker{b.Region, b.IP, link("wss://", dns.Host{IP: b.IP}.Name(h.BrokerDomain), h.BrokerReady)})
 	}
 	return out
 }
@@ -165,12 +170,17 @@ func (h *handler) brokers(prefer string) []broker {
 func (h *handler) boxes(tenant string) []box {
 	out := []box{}
 	for _, b := range h.Boxes(tenant) {
-		out = append(out, box{b.Site, b.Online, "https://" + dashed(b.IP) + "." + b.Site + "." + h.BoxDomain})
+		out = append(out, box{b.Site, b.Online, link("https://", dns.Host{IP: b.IP, Site: b.Site}.Name(h.BoxDomain), h.BoxReady)})
 	}
 	return out
 }
 
-func dashed(ip netip.Addr) string { return strings.ReplaceAll(ip.String(), ".", "-") }
+func link(scheme, name string, ready func(string) bool) string {
+	if ready != nil && !ready(name) {
+		return ""
+	}
+	return scheme + name
+}
 
 // ProofAge is how old a DPoP proof may be.
 const ProofAge = time.Minute

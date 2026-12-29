@@ -346,7 +346,7 @@ func TestLoadConfig(t *testing.T) {
 		t.Fatalf("got %+v, %v", c, err)
 	}
 	for k, v := range map[string]string{"PUBLIC_URL": "https://app.example.com", "TENANTS": "Acme.Inc", "OIDC_AUDIENCES": "",
-		"BUCKET_REPLICAS": "x", "ALLOW_BEARER_TOKENS": "maybe", "NATS_URL": ""} {
+		"BUCKET_REPLICAS": "x", "BROKER_DOMAIN": "site1.E.", "ALLOW_BEARER_TOKENS": "maybe", "NATS_URL": ""} {
 		if _, err := loadConfig(func(key string) string {
 			if key == k {
 				return v

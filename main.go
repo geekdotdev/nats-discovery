@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"time"
 
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/route53"
 	oidctenant "github.com/geekdotdev/oidc-tenant"
 	"github.com/geekdotdev/oidc-tenant/dpop"
 	"github.com/nats-io/nats.go"
@@ -23,6 +25,7 @@ import (
 	"github.com/geekdotdev/nats-discovery/internal/api"
 	"github.com/geekdotdev/nats-discovery/internal/boxes"
 	"github.com/geekdotdev/nats-discovery/internal/brokers"
+	"github.com/geekdotdev/nats-discovery/internal/dns"
 )
 
 func main() {
@@ -96,9 +99,15 @@ func run(ctx context.Context, cfg config, l net.Listener, log *slog.Logger) erro
 		}()
 	}
 
+	brokerReady, boxReady, err := keepRecords(ctx, cfg, live, known, log)
+	if err != nil {
+		return err
+	}
+
 	mux := http.NewServeMux()
 	mux.Handle(cfg.publicURL.Path, api.New(api.Config{
 		PublicURL: cfg.publicURL, BrokerDomain: cfg.brokerDomain, BoxDomain: cfg.boxDomain,
+		BrokerReady: brokerReady, BoxReady: boxReady,
 		Region: cfg.region, AllowedOrigins: cfg.allowedOrigins, AllowBearer: cfg.allowBearer,
 		Brokers: live.List, Boxes: known.List, Tokens: tokens, Proofs: dpop.New(api.ProofAge), Log: log,
 	}))
@@ -122,6 +131,47 @@ func run(ctx context.Context, cfg config, l net.Listener, log *slog.Logger) erro
 		return err
 	}
 	return nil
+}
+
+// keepRecords starts updating Route 53 for each zone that is configured. The
+// functions it returns say whether a name resolves yet; one is nil if its zone
+// isn't configured.
+func keepRecords(ctx context.Context, cfg config, live *brokers.Registry, known *boxes.Registry, log *slog.Logger) (brokerReady, boxReady func(string) bool, err error) {
+	if cfg.brokerZone == "" && cfg.boxZone == "" {
+		return nil, nil, nil
+	}
+	// Route 53 is global, but the SDK insists on a region.
+	aws, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithDefaultRegion("us-east-1"))
+	if err != nil {
+		return nil, nil, fmt.Errorf("AWS settings: %w", err)
+	}
+	client := route53.NewFromConfig(aws)
+	start := func(c dns.Config) func(string) bool {
+		c.API, c.Log = client, log
+		r := dns.New(c)
+		go r.Run(ctx)
+		log.Info("keeping Route 53 records", "domain", c.Domain, "zone", c.ZoneID)
+		return r.Ready
+	}
+	if cfg.brokerZone != "" {
+		brokerReady = start(dns.Config{ZoneID: cfg.brokerZone, Domain: cfg.brokerDomain, Hosts: func() []dns.Host {
+			var out []dns.Host
+			for _, b := range live.List() {
+				out = append(out, dns.Host{IP: b.IP})
+			}
+			return out
+		}})
+	}
+	if cfg.boxZone != "" {
+		boxReady = start(dns.Config{ZoneID: cfg.boxZone, Domain: cfg.boxDomain, Boxes: true, Hosts: func() []dns.Host {
+			var out []dns.Host
+			for _, b := range known.All() {
+				out = append(out, dns.Host{IP: b.IP, Site: b.Site})
+			}
+			return out
+		}})
+	}
+	return brokerReady, boxReady, nil
 }
 
 func connect(cfg config, creds, name string) (*nats.Conn, error) {

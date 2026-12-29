@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -225,6 +226,19 @@ func (r *Registry) apply(key string, value []byte, at time.Time, put bool) {
 	if !at.Before(r.byTenant[tenant][site].seen) {
 		r.byTenant[tenant][site] = entry{ip, at}
 	}
+}
+
+// All returns every tenant's boxes, in no particular order. It is for DNS, and
+// not for answering anybody.
+func (r *Registry) All() []Box {
+	r.mu.RLock()
+	tenants := slices.Collect(maps.Keys(r.byTenant))
+	r.mu.RUnlock()
+	var out []Box
+	for _, t := range tenants {
+		out = append(out, r.List(t)...)
+	}
+	return out
 }
 
 // List returns one tenant's boxes, ordered by site.

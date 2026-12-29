@@ -3,7 +3,7 @@
 Answers "where can I connect?" for browsers and edge boxes: which NATS brokers are up,
 and, for a logged-in user, where their own tenant's boxes are.
 
-**Status: first version.** It returns names but doesn't create their DNS records yet.
+It can also keep those names' DNS records in Route 53; see [DNS records](#dns-records).
 
 ```text
 GET /api/endpoints
@@ -24,6 +24,8 @@ GET /api/endpoints
   Brokers are shuffled within a region, so clients should keep the order (`noRandomize`).
 - **`boxes`** appears only with a valid access token, and holds only that tenant's boxes.
   The tenant is the realm that issued the token. Nothing in the request can change it.
+- An entry has no `url` until its name resolves. That applies only when this service keeps
+  the DNS records. Browsers should skip such an entry; an edge box can use a broker's `ip`.
 - A refused token gets the public answer, and the reason goes to the log.
 - Send tokens as `Authorization: DPoP <token>` with a `DPoP` proof for `PUBLIC_URL`.
 
@@ -64,6 +66,50 @@ The service uses two logins, and needs only these permissions:
 | System account | `$SYS.REQ.SERVER.PING` | `$SYS.SERVER.*.STATSZ`, `$SYS.SERVER.*.LAMEDUCK`, `$SYS.SERVER.*.SHUTDOWN`, `_INBOX.>` |
 | Discovery account, with JetStream | `$JS.API.>`, `$JS.FC.>`, `$KV.edge-boxes.>` | `tenant.*.discovery.box.*`, `_INBOX.>` |
 
+## DNS records
+
+Off by default. Set `ROUTE53_BROKER_ZONE_ID`, `ROUTE53_BOX_ZONE_ID` or both, which can be
+the same zone. Without them, something else must create the records.
+
+- A record is added within seconds, and its name is given out once all of Route 53's
+  servers have it, which usually takes under a minute.
+- A record is removed after 10 minutes without its broker, or 10 minutes after its box
+  moved to another address. If a site stops reporting altogether, its last record stays for
+  7 days after the box is dropped from the list. Restarting this service starts these
+  waits again.
+- If there are no brokers at all, no broker records are removed.
+- Only records in exactly this service's own form are touched: a simple A record with a TTL
+  of 300 whose name and value are the same address.
+- Every replica does this work, and there is no leader.
+- **Don't give two deployments the same domain.** Each would remove the other's records.
+
+AWS credentials come from the usual places, including EKS Pod Identity. The role needs:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "route53:ListResourceRecordSets",
+      "Resource": "arn:aws:route53:::hostedzone/<zone ID>"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "route53:ChangeResourceRecordSets",
+      "Resource": "arn:aws:route53:::hostedzone/<zone ID>",
+      "Condition": {
+        "ForAllValues:StringEquals": { "route53:ChangeResourceRecordSetsRecordTypes": ["A"] },
+        "ForAllValues:StringLike": {
+          "route53:ChangeResourceRecordSetsNormalizedRecordNames": ["*.nats.example.com", "*.edge.example.com"]
+        }
+      }
+    },
+    { "Effect": "Allow", "Action": "route53:GetChange", "Resource": "arn:aws:route53:::change/*" }
+  ]
+}
+```
+
 ## Settings
 
 | Variable | |
@@ -77,6 +123,7 @@ The service uses two logins, and needs only these permissions:
 | `NATS_URL` | Required |
 | `NATS_CREDS`, `NATS_SYSTEM_CREDS` | Required. Credentials files for the two logins |
 | `NATS_CA` | CA file, if the brokers' certificate isn't publicly trusted |
+| `ROUTE53_BROKER_ZONE_ID`, `ROUTE53_BOX_ZONE_ID` | Hosted zones to keep records in. Empty means off |
 | `REGION` | This replica's region |
 | `ALLOWED_ORIGINS` | Origins of web pages that may call this from another origin |
 | `ALLOW_BEARER_TOKENS` | `true` accepts tokens that aren't bound to a key. Default `false` |
@@ -93,6 +140,16 @@ go test -race ./...
 
 This runs three NATS brokers and two tenants' boxes inside the test. Nothing else needs to
 be running.
+
+One DNS test needs a Route 53 stand-in and is skipped without it:
+
+```bash
+uvx --from 'moto[server,route53]' moto_server -p 5055
+```
+
+```bash
+ROUTE53_TEST_ENDPOINT=http://127.0.0.1:5055 go test ./internal/dns
+```
 
 ## License
 
